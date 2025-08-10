@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Dibuja con la mano — WebApp</title>
+  <style>
+    html,body{height:100%;margin:0;font-family:Inter,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial}
+    .wrap{display:flex;flex-direction:column;height:100vh;background:#111;color:#fff}
+    header{display:flex;gap:8px;align-items:center;padding:10px;background:linear-gradient(90deg,#0f172a,#0b1220);box-shadow:0 2px 6px rgba(0,0,0,.5)}
+    header h1{font-size:16px;margin:0}
+    #container{position:relative;flex:1;display:flex;align-items:center;justify-content:center}
+    video#video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;transform:scaleX(-1)}
+    canvas#overlay{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+    .controls{position:absolute;right:12px;top:12px;background:rgba(0,0,0,0.5);backdrop-filter:blur(6px);padding:10px;border-radius:10px;display:flex;flex-direction:column;gap:8px}
+    .controls label{font-size:12px;color:#ddd}
+    .btn{background:#0ea5a4;border:none;padding:8px 10px;border-radius:8px;color:#022;cursor:pointer}
+    .btn.ghost{background:transparent;border:1px solid rgba(255,255,255,.12);color:#fff}
+    footer{padding:8px;font-size:12px;text-align:center;color:#bbb}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Dibuja con la mano (web)</h1>
+      <div style="margin-left:auto;font-size:12px;color:#9ca3af">Frontal camera • Dibujo por índice</div>
+    </header>
+
+    <div id="container">
+      <video id="video" autoplay playsinline></video>
+      <canvas id="overlay"></canvas>
+
+      <div class="controls" id="controls">
+        <label>Color</label>
+        <input id="color" type="color" value="#ff0000" />
+        <label>Tamaño</label>
+        <input id="size" type="range" min="1" max="40" value="6" />
+        <button id="clear" class="btn ghost">Borrar</button>
+        <button id="save" class="btn">Guardar imagen</button>
+      </div>
+    </div>
+
+    <footer>
+      Usa el dedo índice levantado para dibujar. Mantén el medio abajo para dejar de dibujar. Si la cámara no funciona, abre la página con HTTPS (o usa "Live Server").
+    </footer>
+  </div>
+
+  <!-- MediaPipe imports -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+  <script>
+    const video = document.getElementById('video');
+    const canvas = document.getElementById('overlay');
+    const ctx = canvas.getContext('2d');
+    const colorPicker = document.getElementById('color');
+    const sizeInput = document.getElementById('size');
+    const clearBtn = document.getElementById('clear');
+    const saveBtn = document.getElementById('save');
+
+    let last = null;
+    let scaleX = 1, scaleY = 1;
+
+    function resizeCanvas(){
+      canvas.width = video.videoWidth || window.innerWidth;
+      canvas.height = video.videoHeight || window.innerHeight;
+      scaleX = canvas.width / canvas.clientWidth;
+      scaleY = canvas.height / canvas.clientHeight;
+    }
+
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    hands.setOptions({
+      maxNumHands: 1,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.7,
+      minTrackingConfidence: 0.6
+    });
+
+    hands.onResults(onHands);
+
+    const camera = new Camera(video, {
+      onFrame: async () => {
+        await hands.send({image: video});
+      },
+      facingMode: 'user',
+      width: 1280,
+      height: 720
+    });
+
+    camera.start().then(()=>{
+      video.addEventListener('loadeddata', resizeCanvas);
+      window.addEventListener('resize', resizeCanvas);
+    }).catch(err=>{
+      alert('Error al acceder a la cámara: '+err.message + '\nPrueba abrir con HTTPS o usar otro navegador.');
+    });
+
+    const memory = document.createElement('canvas');
+    const mctx = memory.getContext('2d');
+
+    function ensureMemory(){
+      if(memory.width !== canvas.width || memory.height !== canvas.height){
+        memory.width = canvas.width; memory.height = canvas.height;
+      }
+    }
+
+    function onHands(results){
+      resizeCanvas();
+      ensureMemory();
+
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(memory,0,0);
+
+      if(!results.multiHandLandmarks || results.multiHandLandmarks.length === 0){
+        last = null;
+        return;
+      }
+
+      const landmarks = results.multiHandLandmarks[0];
+      const ix = landmarks[8].x * canvas.width;
+      const iy = landmarks[8].y * canvas.height;
+
+      const indexTipY = landmarks[8].y;
+      const indexPipY = landmarks[6].y;
+      const middleTipY = landmarks[12].y;
+      const middlePipY = landmarks[10].y;
+
+      const isIndexUp = indexTipY < indexPipY;
+      const isMiddleUp = middleTipY < middlePipY;
+
+      const shouldDraw = isIndexUp && !isMiddleUp;
+
+      ctx.beginPath();
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.arc(ix, iy, 8, 0, Math.PI*2);
+      ctx.fill();
+
+      if(shouldDraw){
+        mctx.lineCap = 'round';
+        mctx.lineJoin = 'round';
+        mctx.strokeStyle = colorPicker.value;
+        mctx.lineWidth = parseInt(sizeInput.value,10);
+
+        if(last){
+          mctx.beginPath();
+          mctx.moveTo(last.x, last.y);
+          mctx.lineTo(ix, iy);
+          mctx.stroke();
+        }
+        last = {x: ix, y: iy};
+        ctx.drawImage(memory,0,0);
+        ctx.beginPath(); ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.arc(ix,iy,10,0,Math.PI*2); ctx.fill();
+      } else {
+        last = null;
+      }
+    }
+
+    clearBtn.addEventListener('click', () => {
+      mctx.clearRect(0,0,memory.width,memory.height);
+      ctx.clearRect(0,0,canvas.width,canvas.height);
+      last=null;
+    });
+
+    saveBtn.addEventListener('click', () => {
+      const out = document.createElement('canvas');
+      out.width = canvas.width; out.height = canvas.height;
+      const oc = out.getContext('2d');
+      oc.drawImage(video, 0,0,out.width,out.height);
+      oc.drawImage(canvas,0,0);
+      const a = document.createElement('a');
+      a.href = out.toDataURL('image/png');
+      a.download = 'hand-draw.png';
+      a.click();
+    });
+
+    video.addEventListener('loadeddata', () => {
+      resizeCanvas();
+      ensureMemory();
+    });
+  </script>
+</body>
+</html>
